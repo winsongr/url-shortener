@@ -1,0 +1,27 @@
+meta {
+  name: Shorten — missing long_url
+  type: http
+  seq: 8
+}
+
+post {
+  url: {{baseUrl}}/api/v1/shorten
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "custom_code": "no-url-here"
+  }
+}
+
+assert {
+  res.status: eq 400
+}
+
+tests {
+  test("missing long_url returns 400", function() {
+    expect(res.getStatus()).to.equal(400);
+  });
+}

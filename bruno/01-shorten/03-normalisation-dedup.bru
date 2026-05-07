@@ -1,0 +1,35 @@
+meta {
+  name: Dedup — normalised URL equals original
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{baseUrl}}/api/v1/shorten
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "long_url": "HTTPS://GITHUB.COM/winsongr/url-shortener?z=1&a=2#fragment"
+  }
+}
+
+assert {
+  res.status: eq 201
+}
+
+tests {
+  test("normalised form (uppercase host + sorted params + stripped fragment) dedupes to same code", function() {
+    expect(res.getBody().short_code).to.equal(bru.getEnvVar("shortCode"));
+  });
+}
+
+docs {
+  The service normalises before hashing:
+    - lowercase host
+    - query params sorted alphabetically
+    - fragment stripped
+  So HTTPS://GITHUB.COM/...?z=1&a=2#frag == https://github.com/...?a=2&z=1
+}

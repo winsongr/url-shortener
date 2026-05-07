@@ -1,0 +1,21 @@
+meta {
+  name: Stats — unknown code
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/api/v1/stats/zzzzzzz
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 404
+}
+
+tests {
+  test("unknown code returns 404", function() {
+    expect(res.getStatus()).to.equal(404);
+  });
+}

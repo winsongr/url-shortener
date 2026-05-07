@@ -1,0 +1,32 @@
+meta {
+  name: Shorten — invalid URL rejected
+  type: http
+  seq: 6
+}
+
+post {
+  url: {{baseUrl}}/api/v1/shorten
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "long_url": "not-a-url"
+  }
+}
+
+assert {
+  res.status: eq 422
+  $res.body.error: isDefined
+}
+
+tests {
+  test("non-URL string returns 422", function() {
+    expect(res.getStatus()).to.equal(422);
+  });
+
+  test("error message is returned", function() {
+    expect(res.getBody().error).to.be.a("string").and.not.empty;
+  });
+}

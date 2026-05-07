@@ -1,0 +1,40 @@
+meta {
+  name: Redirect — existing code
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/{{shortCode}}
+  body: none
+  auth: none
+}
+
+settings {
+  followRedirects: false
+}
+
+assert {
+  res.status: eq 301
+  res.headers.location: eq https://github.com/winsongr/url-shortener
+}
+
+tests {
+  test("returns 301 Moved Permanently", function() {
+    expect(res.getStatus()).to.equal(301);
+  });
+
+  test("Location header points to original URL", function() {
+    expect(res.getHeader("location")).to.equal("https://github.com/winsongr/url-shortener");
+  });
+
+  test("redirect is fast — under 100ms (cache hit expected)", function() {
+    expect(res.getResponseTime()).to.be.lessThan(100);
+  });
+}
+
+docs {
+  The service returns 301 (permanent redirect) so browsers and CDNs
+  cache the mapping. followRedirects is disabled so Bruno captures
+  the 301 rather than following to GitHub.
+}

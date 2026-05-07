@@ -1,0 +1,27 @@
+meta {
+  name: Redirect — custom alias
+  type: http
+  seq: 3
+}
+
+get {
+  url: {{baseUrl}}/{{customCode}}
+  body: none
+  auth: none
+}
+
+settings {
+  followRedirects: false
+}
+
+assert {
+  res.status: eq 301
+  res.headers.location: eq https://docs.usebruno.com
+}
+
+tests {
+  test("custom alias redirects correctly", function() {
+    expect(res.getStatus()).to.equal(301);
+    expect(res.getHeader("location")).to.equal("https://docs.usebruno.com");
+  });
+}

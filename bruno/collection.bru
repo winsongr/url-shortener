@@ -1,0 +1,21 @@
+meta {
+  type: collection
+}
+
+headers {
+  content-type: application/json
+}
+
+vars:pre-request {
+  baseUrl: {{baseUrl}}
+}
+
+docs {
+  URL Shortener API — full test suite.
+
+  Run order matters: the Shorten folder creates the `shortCode` variable
+  that Redirect and Stats reuse. Run the collection in sequence.
+
+  Environments:
+    local  — http://localhost:8080
+}

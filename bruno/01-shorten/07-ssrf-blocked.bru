@@ -1,0 +1,38 @@
+meta {
+  name: Shorten — SSRF blocked
+  type: http
+  seq: 7
+}
+
+post {
+  url: {{baseUrl}}/api/v1/shorten
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "long_url": "http://169.254.169.254/latest/meta-data"
+  }
+}
+
+assert {
+  res.status: eq 422
+  $res.body.error: contains private or reserved
+}
+
+tests {
+  test("IMDS / link-local address is blocked", function() {
+    expect(res.getStatus()).to.equal(422);
+  });
+
+  test("error mentions private address", function() {
+    expect(res.getBody().error).to.include("private or reserved");
+  });
+}
+
+docs {
+  169.254.169.254 is the AWS Instance Metadata Service (IMDS) address.
+  The service resolves the hostname and blocks any URL that resolves
+  to a private/reserved CIDR range (SSRF protection).
+}

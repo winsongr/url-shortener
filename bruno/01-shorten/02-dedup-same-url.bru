@@ -1,0 +1,33 @@
+meta {
+  name: Dedup — same URL returns same code
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{baseUrl}}/api/v1/shorten
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "long_url": "https://github.com/winsongr/url-shortener"
+  }
+}
+
+assert {
+  res.status: eq 201
+  $res.body.short_code: eq {{shortCode}}
+}
+
+tests {
+  test("dedup returns the same short_code", function() {
+    expect(res.getBody().short_code).to.equal(bru.getEnvVar("shortCode"));
+  });
+}
+
+docs {
+  Submitting the same URL twice must return the identical short_code.
+  The service deduplicates via SHA-256(normalised_url).
+}

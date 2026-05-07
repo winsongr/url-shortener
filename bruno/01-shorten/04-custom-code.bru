@@ -1,0 +1,29 @@
+meta {
+  name: Shorten — custom alias
+  type: http
+  seq: 4
+}
+
+post {
+  url: {{baseUrl}}/api/v1/shorten
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "long_url": "https://docs.usebruno.com",
+    "custom_code": "{{customCode}}"
+  }
+}
+
+assert {
+  res.status: eq 201
+  $res.body.short_code: eq {{customCode}}
+}
+
+tests {
+  test("custom alias is honoured", function() {
+    expect(res.getBody().short_code).to.equal(bru.getEnvVar("customCode"));
+  });
+}

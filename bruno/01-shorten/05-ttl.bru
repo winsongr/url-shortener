@@ -1,0 +1,32 @@
+meta {
+  name: Shorten — with TTL
+  type: http
+  seq: 5
+}
+
+post {
+  url: {{baseUrl}}/api/v1/shorten
+  body: json
+  auth: none
+}
+
+body:json {
+  {
+    "long_url": "https://example.com/expires-soon",
+    "ttl_seconds": 3600
+  }
+}
+
+assert {
+  res.status: eq 201
+  $res.body.expires_at: isNotNull
+}
+
+tests {
+  test("expires_at is set when ttl_seconds provided", function() {
+    const body = res.getBody();
+    expect(body.expires_at).to.not.be.null;
+    const exp = new Date(body.expires_at);
+    expect(exp.getTime()).to.be.greaterThan(Date.now());
+  });
+}

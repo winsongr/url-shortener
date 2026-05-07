@@ -1,0 +1,36 @@
+meta {
+  name: Health check
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/health
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+  $res.body.status: eq ok
+  $res.body.checks.postgres: eq ok
+  $res.body.checks.redis: eq ok
+}
+
+tests {
+  test("overall status is ok", function() {
+    expect(res.getBody().status).to.equal("ok");
+  });
+
+  test("postgres dependency is healthy", function() {
+    expect(res.getBody().checks.postgres).to.equal("ok");
+  });
+
+  test("redis dependency is healthy", function() {
+    expect(res.getBody().checks.redis).to.equal("ok");
+  });
+
+  test("uptime field is present", function() {
+    expect(res.getBody().uptime).to.be.a("string").and.not.empty;
+  });
+}

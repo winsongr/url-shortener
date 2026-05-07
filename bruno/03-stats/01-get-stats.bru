@@ -1,0 +1,39 @@
+meta {
+  name: Stats — get click analytics
+  type: http
+  seq: 1
+}
+
+get {
+  url: {{baseUrl}}/api/v1/stats/{{shortCode}}
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+  $res.body.ShortCode: eq {{shortCode}}
+  $res.body.LongURL: eq https://github.com/winsongr/url-shortener
+  $res.body.TotalClicks: gte 0
+}
+
+tests {
+  test("status 200", function() {
+    expect(res.getStatus()).to.equal(200);
+  });
+
+  test("ShortCode matches", function() {
+    expect(res.getBody().ShortCode).to.equal(bru.getEnvVar("shortCode"));
+  });
+
+  test("TotalClicks is a non-negative integer", function() {
+    const clicks = res.getBody().TotalClicks;
+    expect(clicks).to.be.a("number");
+    expect(clicks).to.be.gte(0);
+  });
+
+  test("CreatedAt is a valid timestamp", function() {
+    const ts = new Date(res.getBody().CreatedAt);
+    expect(isNaN(ts.getTime())).to.be.false;
+  });
+}

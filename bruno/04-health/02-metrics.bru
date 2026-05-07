@@ -1,0 +1,34 @@
+meta {
+  name: Prometheus metrics
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{baseUrl}}/metrics
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 200
+  res.headers.content-type: contains text/plain
+}
+
+tests {
+  test("metrics endpoint responds 200", function() {
+    expect(res.getStatus()).to.equal(200);
+  });
+
+  test("response is Prometheus text format", function() {
+    expect(res.getHeader("content-type")).to.include("text/plain");
+  });
+
+  test("http_requests_total counter is present", function() {
+    expect(res.getBody()).to.include("http_requests_total");
+  });
+
+  test("http_request_duration_seconds histogram is present", function() {
+    expect(res.getBody()).to.include("http_request_duration_seconds");
+  });
+}
