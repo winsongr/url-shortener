@@ -25,6 +25,11 @@ services:
       migrate:
         condition: service_completed_successfully
     restart: unless-stopped
+    # 2 CPUs: drives enough goroutines to saturate Redis (0.5 CPU) and Postgres
+    # 256 MB: Go binary ~15 MB, L1 LRU 10K URLs ~2 MB, analytics buffer ~5 MB
+    cpus: "2.0"
+    mem_limit: 256m
+    mem_reservation: 128m
 
   postgres:
     image: postgres:16-alpine
@@ -32,6 +37,19 @@ services:
       POSTGRES_DB: urlshortener
       POSTGRES_USER: urlshortener
       POSTGRES_PASSWORD: secret
+      # shared_buffers ~25% of container memory (384 MB)
+      POSTGRES_INITDB_ARGS: "--data-checksums"
+    command: >
+      postgres
+      -c shared_buffers=96MB
+      -c max_connections=50
+      -c work_mem=4MB
+      -c maintenance_work_mem=32MB
+      -c effective_cache_size=256MB
+      -c checkpoint_completion_target=0.9
+      -c wal_buffers=8MB
+      -c random_page_cost=1.1
+      -c effective_io_concurrency=200
     volumes:
       - postgres_data:/var/lib/postgresql/data
     healthcheck:
@@ -39,15 +57,35 @@ services:
       interval: 5s
       timeout: 5s
       retries: 5
+    # 1 CPU: handles pool of 15 connections; single-threaded query exec fits 1 core
+    # 384 MB: 96 MB shared_buffers + work_mem × connections + OS overhead
+    cpus: "1.0"
+    mem_limit: 384m
+    mem_reservation: 256m
+    shm_size: 128m
 
   redis:
     image: redis:7-alpine
-    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+    # maxmemory 256 MB: leaves ~128 MB headroom for Redis overhead inside 384 MB container
+    command: >
+      redis-server
+      --maxmemory 256mb
+      --maxmemory-policy allkeys-lru
+      --hz 20
+      --tcp-backlog 511
+      --tcp-keepalive 60
+      --timeout 0
+      --save ""
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 3s
       retries: 5
+    # 1 CPU: Redis is single-threaded — 1 core is its hard ceiling
+    # 384 MB: 256 MB data + Redis internal buffers + OS
+    cpus: "1.0"
+    mem_limit: 384m
+    mem_reservation: 256m
 
 volumes:
   postgres_data:
