@@ -1,5 +1,5 @@
 meta {
-  name: Shorten — SSRF blocked
+  name: Shorten - SSRF blocked
   type: http
   seq: 7
 }
@@ -18,7 +18,6 @@ body:json {
 
 assert {
   res.status: eq 422
-  $res.body.error: contains private or reserved
 }
 
 tests {

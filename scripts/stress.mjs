@@ -1,5 +1,5 @@
 /**
- * Stress tester — finds the saturation point by ramping concurrency
+ * Stress tester - finds the saturation point by ramping concurrency
  * and measuring throughput + latency at each level.
  *
  * Usage:
@@ -88,7 +88,7 @@ async function runLevel(concurrency, path, duration) {
 
 (async () => {
   sep();
-  process.stdout.write("  URL SHORTENER — SATURATION STRESS TEST\n");
+  process.stdout.write("  URL SHORTENER - SATURATION STRESS TEST\n");
   sep();
   process.stdout.write(`  Target: ${BASE_URL}\n`);
 
@@ -122,9 +122,9 @@ async function runLevel(concurrency, path, duration) {
       `${r.p99.toFixed(1).padEnd(9)} ${String(r.errors).padEnd(8)}\n`
     );
 
-    // Stop if p99 blows past 500ms — we've hit the wall
+    // Stop if p99 blows past 500ms - we've hit the wall
     if (r.p99 > 500) {
-      process.stdout.write("  → p99 > 500ms — saturation ceiling reached\n");
+      process.stdout.write("  → p99 > 500ms - saturation ceiling reached\n");
       break;
     }
   }

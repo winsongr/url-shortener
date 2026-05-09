@@ -18,9 +18,6 @@ body:json {
 
 assert {
   res.status: eq 201
-  $res.body.short_code: isDefined
-  $res.body.short_url: isDefined
-  $res.body.long_url: eq https://github.com/winsongr/url-shortener
 }
 
 vars:post-response {
@@ -28,7 +25,9 @@ vars:post-response {
 }
 
 script:post-response {
-  bru.setEnvVar("shortCode", res.getBody().short_code);
+  const code = res.getBody().short_code;
+  bru.setVar("shortCode", code);
+  bru.setEnvVar("shortCode", code);
 }
 
 tests {

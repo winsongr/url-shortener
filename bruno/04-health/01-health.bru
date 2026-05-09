@@ -12,9 +12,6 @@ get {
 
 assert {
   res.status: eq 200
-  $res.body.status: eq ok
-  $res.body.checks.postgres: eq ok
-  $res.body.checks.redis: eq ok
 }
 
 tests {

@@ -81,7 +81,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 5
-    # 1 CPU: Redis is single-threaded — 1 core is its hard ceiling
+    # 1 CPU: Redis is single-threaded - 1 core is its hard ceiling
     # 384 MB: 256 MB data + Redis internal buffers + OS
     cpus: "1.0"
     mem_limit: 384m

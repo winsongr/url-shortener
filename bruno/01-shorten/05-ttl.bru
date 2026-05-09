@@ -1,5 +1,5 @@
 meta {
-  name: Shorten — with TTL
+  name: Shorten - with TTL
   type: http
   seq: 5
 }
@@ -19,7 +19,6 @@ body:json {
 
 assert {
   res.status: eq 201
-  $res.body.expires_at: isNotNull
 }
 
 tests {

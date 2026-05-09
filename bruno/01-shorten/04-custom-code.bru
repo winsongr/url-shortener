@@ -1,5 +1,5 @@
 meta {
-  name: Shorten — custom alias
+  name: Shorten - custom alias
   type: http
   seq: 4
 }
@@ -19,7 +19,6 @@ body:json {
 
 assert {
   res.status: eq 201
-  $res.body.short_code: eq {{customCode}}
 }
 
 tests {

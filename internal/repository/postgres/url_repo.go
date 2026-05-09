@@ -47,6 +47,7 @@ func (r *URLRepo) GetByHash(ctx context.Context, hash string) (*domain.URL, erro
 	return scanURL(row)
 }
 
+
 func (r *URLRepo) Deactivate(ctx context.Context, code string) error {
 	tag, err := r.db.Exec(ctx, `UPDATE urls SET is_active = FALSE WHERE short_code = $1`, code)
 	if err != nil {

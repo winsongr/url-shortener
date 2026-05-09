@@ -1,5 +1,5 @@
 meta {
-  name: Stats — get click analytics
+  name: Stats - get click analytics
   type: http
   seq: 1
 }
@@ -12,9 +12,6 @@ get {
 
 assert {
   res.status: eq 200
-  $res.body.ShortCode: eq {{shortCode}}
-  $res.body.LongURL: eq https://github.com/winsongr/url-shortener
-  $res.body.TotalClicks: gte 0
 }
 
 tests {
@@ -22,18 +19,18 @@ tests {
     expect(res.getStatus()).to.equal(200);
   });
 
-  test("ShortCode matches", function() {
-    expect(res.getBody().ShortCode).to.equal(bru.getEnvVar("shortCode"));
+  test("short_code matches", function() {
+    expect(res.getBody().short_code).to.equal(bru.getEnvVar("shortCode"));
   });
 
-  test("TotalClicks is a non-negative integer", function() {
-    const clicks = res.getBody().TotalClicks;
+  test("total_clicks is a non-negative integer", function() {
+    const clicks = res.getBody().total_clicks;
     expect(clicks).to.be.a("number");
     expect(clicks).to.be.gte(0);
   });
 
-  test("CreatedAt is a valid timestamp", function() {
-    const ts = new Date(res.getBody().CreatedAt);
+  test("created_at is a valid timestamp", function() {
+    const ts = new Date(res.getBody().created_at);
     expect(isNaN(ts.getTime())).to.be.false;
   });
 }

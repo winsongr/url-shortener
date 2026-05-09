@@ -21,7 +21,7 @@ fi
 print_separator() { printf '%0.s─' {1..70}; echo; }
 
 print_separator
-echo "  URL SHORTENER — LOAD TEST"
+echo "  URL SHORTENER - LOAD TEST"
 print_separator
 echo "  Date       : $(date '+%Y-%m-%d %H:%M:%S')"
 echo "  Target     : $BASE_URL"
@@ -91,8 +91,8 @@ for i in {1..5}; do
 done
 print_separator
 
-# ── phase 1: redirect throughput (hot path — L1 cache) ───────────────────────
-echo "  PHASE 1 — Redirect (GET /{code})  ←  exercises L1 LRU + Redis cache"
+# ── phase 1: redirect throughput (hot path - L1 cache) ───────────────────────
+echo "  PHASE 1 - Redirect (GET /{code})  ←  exercises L1 LRU + Redis cache"
 echo ""
 hey -z "$DURATION" \
     -c "$CONCURRENCY" \
@@ -103,8 +103,8 @@ hey -z "$DURATION" \
 
 print_separator
 
-# ── phase 2: shorten throughput (write path — DB + cache write) ──────────────
-echo "  PHASE 2 — Shorten (POST /api/v1/shorten)  ←  exercises Postgres + Redis write"
+# ── phase 2: shorten throughput (write path - DB + cache write) ──────────────
+echo "  PHASE 2 - Shorten (POST /api/v1/shorten)  ←  exercises Postgres + Redis write"
 echo ""
 hey -z "$DURATION" \
     -c "$CONCURRENCY" \
@@ -118,7 +118,7 @@ hey -z "$DURATION" \
 print_separator
 
 # ── phase 3: mixed workload (80/20 read/write) ────────────────────────────────
-echo "  PHASE 3 — Mixed workload (80% redirects, 20% shortens)"
+echo "  PHASE 3 - Mixed workload (80% redirects, 20% shortens)"
 echo "  Running 80% redirects in background..."
 echo ""
 

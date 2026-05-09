@@ -38,11 +38,11 @@ type ClickEvent struct {
 }
 
 type Stats struct {
-	ShortCode  string
-	LongURL    string
-	TotalClicks int64
-	CreatedAt  time.Time
-	ExpiresAt  *time.Time
+	ShortCode   string     `json:"short_code"`
+	LongURL     string     `json:"long_url"`
+	TotalClicks int64      `json:"total_clicks"`
+	CreatedAt   time.Time  `json:"created_at"`
+	ExpiresAt   *time.Time `json:"expires_at"`
 }
 
 type ShortenRequest struct {

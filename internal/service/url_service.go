@@ -72,7 +72,7 @@ func (s *URLService) Shorten(ctx context.Context, req domain.ShortenRequest, rem
 	urlHash := hashURL(normalized)
 
 	existing, err := s.repo.GetByHash(ctx, urlHash)
-	if err == nil && existing != nil {
+	if err == nil && existing != nil && !existing.IsExpired() {
 		return &domain.ShortenResponse{
 			ShortCode: existing.ShortCode,
 			ShortURL:  s.baseURL + "/" + existing.ShortCode,

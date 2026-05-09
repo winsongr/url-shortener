@@ -1,0 +1,34 @@
+meta {
+  name: Delete - deactivate a short code
+  type: http
+  seq: 1
+}
+
+delete {
+  url: {{baseUrl}}/api/v1/urls/{{shortCode}}
+  body: none
+  auth: none
+}
+
+assert {
+  res.status: eq 204
+}
+
+tests {
+  test("returns 204 No Content", function() {
+    expect(res.getStatus()).to.equal(204);
+  });
+
+  test("subsequent redirect returns 410 Gone", async function() {
+    const resp = await bru.sendRequest({
+      method: "GET",
+      url: bru.getEnvVar("baseUrl") + "/" + bru.getEnvVar("shortCode"),
+    });
+    expect(resp.status).to.equal(410);
+  });
+}
+
+docs {
+  Marks the URL inactive and evicts it from both cache tiers.
+  A subsequent redirect on the same code returns 410 Gone.
+}

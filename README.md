@@ -1,8 +1,8 @@
 # url-shortener
 
-A production-grade URL shortener written in Go. The interesting engineering is in the read path: a two-tier cache (in-process LRU + Redis), a Bloom filter to short-circuit lookups for codes that don't exist, and `singleflight` to prevent cache stampedes under burst traffic. Writes use a Snowflake ID generator so short codes are globally unique without a coordination service.
+A URL shortener designed around the constraints you'd actually face at scale: high read-to-write ratio (~100:1), hot key skew (top 1% of URLs get 80% of traffic), and the need to never slow down a redirect even when the DB is under write pressure.
 
-One command to run the full stack locally:
+The interesting engineering is in the read path - a two-tier cache (in-process LRU → Redis), a Bloom filter to reject non-existent codes before they reach the database, and `singleflight` to coalesce concurrent cache misses for the same key into one DB round-trip. Writes use a Snowflake ID generator so short codes are globally unique without a coordination service.
 
 ```bash
 git clone https://github.com/winsongr/url-shortener
@@ -11,15 +11,43 @@ cp .env.example .env
 docker compose up
 ```
 
+Postgres, Redis, schema migrations, and the app all start from that one command.
+
+---
+
+## Architecture
+
+```mermaid
+flowchart TD
+    HTTP["HTTP layer\nchi · zap · Prometheus\nrate limiter — Redis Lua sliding window"]
+    SVC["URL Service\nShorten · Resolve · Delete"]
+    L1["L1 cache — in-process LRU\n10K entries · 30s TTL · ~200ns"]
+    L2["L2 cache — Redis\nallkeys-lru · 24h TTL"]
+    BLOOM["Bloom filter\n10M bits · 7 hashes · ~1% FP"]
+    ANALYTICS["Analytics recorder\nbuffered chan 10K\npgx.Batch flush at 100 events or 1s"]
+    DB[("PostgreSQL 16\nurls · click_events")]
+
+    HTTP --> SVC
+    SVC -- "Resolve: check" --> BLOOM
+    BLOOM -- "might exist" --> L1
+    L1 -- "miss" --> L2
+    L2 -- "miss / singleflight" --> DB
+    SVC -- "Shorten: write-through\nDelete: evict" --> L1
+    SVC -- "Shorten: write-through\nDelete: evict" --> L2
+    SVC -. "async — never blocks" .-> ANALYTICS
+    SVC --> DB
+    ANALYTICS --> DB
+```
+
 ---
 
 ## Benchmarks
 
-Measured on Apple M-series, Docker Desktop, three containers with hard resource limits (see [Container specs](#container-specs)). Rate limiter disabled during benchmark runs. All responses are `301` or `201` — zero errors at every concurrency level.
+Apple M-series · Docker Desktop · 3 containers with hard resource limits · rate limiter disabled. Reproducible: `node scripts/stress.mjs` and `scripts/loadtest.sh` are in the repo.
 
-### Saturation curve — redirect (L1 LRU cache hit)
+### Saturation curve - redirect (L1 LRU cache hit)
 
-Ramped from 50 to 2000 virtual users using a Node.js HTTP/keep-alive stress tester (`scripts/stress.mjs`):
+Node.js keep-alive stress tester ramped from 50 to 2000 virtual users. Zero errors at every level.
 
 ```
 VUs     req/s     p50 ms   p95 ms   p99 ms   errors
@@ -32,59 +60,67 @@ VUs     req/s     p50 ms   p95 ms   p99 ms   errors
   2000   22,574    81.7    143.0    221.9       0
 ```
 
-Peak throughput: **28,093 req/s at 100 VUs, p99 7.1 ms.** At 2000 VUs latency climbs to 222 ms p99 but the service never shed a single request — no 5xx, no connection refused, no timeout. The goroutine scheduler absorbs the queue.
+Peak: **28,093 req/s · p99 7.1 ms.** At 2000 VUs latency climbs to 222 ms p99 but zero requests are dropped - the goroutine scheduler queues them, not the OS. Postgres received zero queries at peak - the L1 cache absorbed everything.
 
-At peak load, Postgres received zero traffic — the in-process LRU absorbed everything. Redis served only the Bloom filter pipeline per request (rate limiter was disabled for this run).
-
-### Shorten — write path (Postgres INSERT + cache write)
+### Shorten - write path (Postgres INSERT + cache write-through)
 
 ```
-hey -z 30s -c 50 -m POST http://localhost:8080/api/v1/shorten
-
-Requests/sec:   3,499
-Latency p50:   13.9 ms
-Latency p95:   20.8 ms
-Latency p99:   27.5 ms
-All responses: 201
+hey -z 30s -c 50  →  3,499 req/s   p50: 13.9 ms   p99: 27.5 ms   all 201
 ```
 
-Every request is a real INSERT — dedup hash check + write + write-through to Redis + Bloom filter add. The 14 ms median is dominated by the Postgres round-trip inside Docker's virtual network.
+Every request is a real INSERT: dedup hash check + write + Redis SET + Bloom SETBIT ×7. The 14 ms median is the Postgres round-trip through Docker's virtual network.
 
-### Mixed workload — 80% redirects / 20% shortens
-
-```
-hey -z 30s -c 80 (reads) + -c 20 (writes) concurrently
-
-Reads:   8,852 req/s   p50:  8.5 ms   p99: 20.1 ms
-Writes:  1,690 req/s   p50: 11.1 ms   p99: 25.1 ms
-```
-
-Resource utilisation at peak (`docker stats`):
+### Mixed - 80% redirects / 20% shortens
 
 ```
-app       34 MB / 256 MB   — goroutine scheduling
-postgres  158 MB / 384 MB  — 1.24% CPU, bottleneck on write path
-redis     13 MB / 384 MB   — 1.46% CPU, Lua rate limiter + Bloom ops
+reads   8,852 req/s   p50:  8.5 ms   p99: 20.1 ms
+writes  1,690 req/s   p50: 11.1 ms   p99: 25.1 ms
+```
+
+`docker stats` at peak:
+
+```
+app        34 MB / 256 MB   CPU: goroutine scheduling
+postgres  158 MB / 384 MB   CPU 1.24% - write path bottleneck
+redis      13 MB / 384 MB   CPU 1.46% - Lua rate limiter + Bloom ops
 ```
 
 ---
 
-## Container specs
+## Capacity math
 
 ```
-Service     CPUs   Memory   Rationale
-─────────   ────   ──────   ─────────────────────────────────────────────
-app          2.0   256 MB   Go binary ≈15 MB; L1 cache 10K entries ≈2 MB;
-                            2 CPUs drives enough goroutines to saturate Redis
-postgres     1.0   384 MB   shared_buffers=96 MB; max_connections=50;
-                            pool size 15 (2×CPU + 1 for SSD-backed storage)
-redis        1.0   384 MB   maxmemory=256 MB (leaves 128 MB for internal
-                            buffers); 1 CPU is Redis's hard ceiling
-─────────   ────   ──────
-Total        4.0   1.0 GB
+Short code space
+  Base62, 7 chars → 62^7 = 3.52 trillion unique codes
+  At 1,000 new URLs/day → exhausted in ~9.6 million years
+
+Storage (urls table)
+  ~200 bytes/row × 100M URLs = ~20 GB
+  Fits on a single Postgres instance with room to spare
+
+click_events at peak throughput
+  28,000 redirects/sec × 86,400 sec/day = ~2.4 billion rows/day
+  Monthly partition: ~72 billion rows, ~7.2 TB uncompressed
+  → archive by dropping the partition (O(1), zero table scan)
+  → realistic production rate (1K–10K RPS): 86M–860M rows/day
+
+Bloom filter
+  10M bits (1.2 MB in Redis), 7 hash functions
+  False-positive rate: ~1% at 1M entries, ~3% at 2M entries
+  A false positive costs one Redis GET + one Postgres SELECT - not an incorrect redirect
 ```
 
-Postgres is tuned for an SSD-backed container — `random_page_cost=1.1`, `effective_io_concurrency=200`. The pool size of 15 is the practical sweet spot: below that, connections queue; above 20, connection overhead exceeds the throughput gain on a single CPU.
+---
+
+## Security
+
+**SSRF protection** - every URL is DNS-resolved before shortening. If any resolved IP falls in `10/8`, `172.16/12`, `192.168/16`, `127/8`, or `169.254/16`, the request is rejected with a 422. This blocks the AWS IMDS (`169.254.169.254`) and all private-network targets. DNS rebinding is mitigated because the check happens at shorten time, not redirect time.
+
+**Rate limiting** - sliding window per source IP, implemented as an atomic Lua script on Redis (`ZREMRANGEBYSCORE` + `ZCARD` + `ZADD` in one round-trip). No TOCTOU race. Fails open if Redis is unavailable - the redirect path is never blocked by a cache failure.
+
+**IP anonymisation** - `click_events` stores `HMAC-SHA256(ip, secret)`, not the raw IP. The secret is in `.env` and never logged. Raw IPs are never persisted anywhere.
+
+**Input validation** - URLs are capped at 2048 chars, scheme must be `http` or `https`, custom aliases are validated against `^[0-9a-zA-Z_-]{3,12}$`. No SQL parameters are interpolated - pgx uses `$1` placeholders throughout.
 
 ---
 
@@ -95,65 +131,81 @@ Postgres is tuned for an SSD-backed container — `random_page_cost=1.1`, `effec
 ```
 POST /api/v1/shorten
   │
-  ├─ validate URL: scheme must be http/https, length ≤ 2048
-  ├─ SSRF check: DNS resolve hostname → reject if any IP falls in
-  │              10/8, 172.16/12, 192.168/16, 127/8, 169.254/16
-  ├─ normalise: lowercase host, sort query params, strip fragment
-  ├─ SHA-256 hash → check long_url_hash in Postgres
-  │   └─ exists? return existing short_code (dedup, no new row)
-  ├─ Snowflake ID → Base62 encode → 7-char short_code
+  ├─ validate: scheme http/https, length ≤ 2048
+  ├─ SSRF:     DNS resolve → reject if IP in private CIDR
+  ├─ normalise: lowercase host · sort query params · strip fragment
+  ├─ SHA-256(normalised_url) → lookup long_url_hash in Postgres
+  │     found → return existing code   (dedup, no new row inserted)
+  │
+  ├─ Snowflake.NextID() → Base62 encode → 7-char short_code
   ├─ INSERT INTO urls
-  ├─ write-through: SET in Redis (L2) + set in local LRU (L1)
-  └─ SETBIT × 7 in Redis Bloom filter
+  ├─ write-through: Redis SET (L2) + LRU set (L1)
+  └─ Redis SETBIT × 7  (Bloom filter, Kirsch-Mitzenmacher double-hashing)
 ```
 
-Write-through (not write-behind) matters here: the redirect path runs immediately after shorten in most clients, so the data must be in cache before the response is returned.
+Write-through (not write-behind): the data is in cache before the `201` is returned, so an immediate `GET /{code}` after shorten is always a cache hit.
 
 ### Read path
 
 ```
 GET /{code}
   │
-  ├─ Bloom filter (7 × GETBIT in one pipeline call)
-  │   └─ definitely absent? → 404, no DB touch
-  ├─ L1 LRU lookup (in-process, ~200 ns, mutex-protected)
-  │   └─ hit → 301
-  ├─ singleflight.Do(code, ...)
-  │   ├─ collapses N concurrent goroutines waiting on same code
-  │   │   into one actual lookup — prevents cache stampede
-  │   ├─ Redis GET (L2, ~0.5 ms inside Docker network)
-  │   │   └─ hit → populate L1 → 301
-  │   └─ SELECT FROM urls (Postgres, ~2–5 ms)
-  │       └─ populate L2 + L1 → 301
+  ├─ Bloom filter - 7 × GETBIT in one pipeline call
+  │     definitely absent → 404, zero DB or cache touch
   │
-  └─ (async, never blocks above)
-      ClickEvent → buffered channel (cap 10K)
-          └─ drain goroutine: flush at 100 events OR 1 s via pgx.Batch
+  ├─ L1 LRU - in-process, mutex-protected, ~200 ns
+  │     hit → 301
+  │
+  ├─ singleflight.Do(code, ...)
+  │     collapses N concurrent goroutines for the same code
+  │     into one actual lookup - prevents cache stampede on cold miss
+  │
+  │     └─ Redis GET (L2, ~0.5 ms inside Docker network)
+  │           hit  → populate L1 → 301
+  │           miss → SELECT FROM urls (Postgres, ~2–5 ms)
+  │                   → populate L2 + L1 → 301
+  │
+  └─ async (never blocks above):
+       ClickEvent{url_id, ip_hash, referer, user_agent, ts}
+         → buffered channel (cap 10K)
+           → drain goroutine: flush at 100 events OR every 1s
+             → pgx.Batch INSERT into click_events
 ```
-
-The analytics channel is capped at 10K. If it fills (server under extreme write pressure), events are dropped with a warning log — the redirect itself never slows down.
 
 ---
 
 ## Design decisions
 
-**Why Snowflake IDs instead of random codes?**
-Snowflake IDs are monotonically increasing, which keeps the Postgres B-tree index hot and avoids page splits. A random 7-char code would scatter inserts across the index and cause ~3× more index page reads at scale. The trade-off: Snowflake encodes a timestamp, so codes are roughly time-sortable — not a concern unless the service is public and the timestamp leaks business metrics.
+**Snowflake IDs over random codes** - Snowflake IDs are monotonically increasing. Postgres B-tree indexes on monotonic keys stay hot: new inserts append to the rightmost leaf, no page splits. A random 7-char code scatters inserts across the index and causes ~3× more page reads at scale. Trade-off: the code encodes a millisecond timestamp, making creation time inferable - acceptable for a link shortener, not for a secret-sharing service.
 
-**Why singleflight instead of a distributed lock?**
-A distributed lock requires a round-trip to acquire and release. `singleflight` is in-process — it collapses duplicate in-flight goroutines into one wait group at zero network cost. The downside: it only coalesces within a single app instance. On a multi-node deployment you'd add a short probabilistic jitter before the DB call instead. For single-node, singleflight is strictly better.
+**`singleflight` over a distributed lock** - A distributed lock requires acquire + release, each a Redis round-trip. `singleflight` is in-process: it coalesces duplicate in-flight goroutines into one wait group at zero network cost. Limitation: only coalesces within a single process. On a multi-instance deployment, add short per-key jitter before the DB call to spread thundering herds across instances instead.
 
-**Why write-through instead of write-behind?**
-Write-behind (async cache population) creates a window where a just-shortened URL returns 404 on immediate redirect. That's a visible bug to the user — they click their new short link and get a 404. Write-through adds ~0.5 ms to the shorten response to guarantee the cache is populated before the 201 is returned.
+**Write-through over write-behind** - Write-behind populates the cache asynchronously, creating a window where a just-shortened URL returns `404` on immediate redirect. That's a user-visible bug. Write-through adds ~0.5 ms to the shorten response to close that window.
 
-**Why a Bloom filter on top of Redis cache?**
-Without the Bloom filter, a request for a non-existent code (`/aaaaaaaa`) would miss L1, miss L2, and hit Postgres. An attacker can enumerate codes at 21K RPS — that's 21K Postgres queries per second from one IP. The Bloom filter rejects ~99% of non-existent codes before they reach the cache, at the cost of a small false-positive rate (~1% at 1M entries). False positives result in a Redis GET + Postgres SELECT, not incorrect redirects.
+**Bloom filter over cache-only** - Without it, every request for a non-existent code misses L1, misses L2, and hits Postgres. An enumerator at 28K RPS generates 28K Postgres queries per second. The Bloom filter rejects ~99% of non-existent codes before the cache. False positives (1% at 1M entries) cause a Redis GET + Postgres SELECT - not an incorrect redirect.
 
-**Why not use RedisBloom module?**
-Requires a Redis module that isn't in the standard `redis:7-alpine` image. The SETBIT/GETBIT approach uses core Redis, works with any deployment, and is persistent by default. Seven hash functions via Kirsch-Mitzenmacher double-hashing gives identical false-positive rates to the module at no extra infrastructure cost.
+**`SETBIT/GETBIT` over RedisBloom module** - RedisBloom requires a Redis module absent from `redis:7-alpine`. The SETBIT approach uses core Redis, survives any Redis deployment, and persists with the instance. Seven hash functions via Kirsch-Mitzenmacher double-hashing achieves the same false-positive rate as the module.
 
-**Why range-partition `click_events` by month?**
-At 21K redirects/sec, `click_events` would accumulate ~54 billion rows/month. Archival via `DELETE WHERE clicked_at < N` on a single table is O(n) — it locks pages, generates WAL, and spikes I/O. Dropping a monthly partition is O(1): it removes a file. The trade-off is that cross-partition aggregates (total clicks all time) require a query planner that understands partitions — Postgres 16 handles this well.
+**Range-partitioned `click_events`** - `DELETE WHERE clicked_at < N` on a 72-billion-row table is O(n), locks pages, and generates a full WAL flush. `DROP TABLE click_events_2026_04` is O(1): it removes a file. The query planner in Postgres 16 handles cross-partition aggregates without full scans.
+
+---
+
+## Container specs
+
+```
+Service     CPUs   Memory   Why
+─────────   ────   ──────   ────────────────────────────────────────────────
+app          2.0   256 MB   binary ≈15 MB; L1 cache 10K entries ≈2 MB;
+                            2 CPUs drives enough load to saturate Redis
+postgres     1.0   384 MB   shared_buffers=96 MB; max_connections=50;
+                            pool=15 (2×CPUs + 1, SSD-optimised)
+redis        1.0   384 MB   maxmemory=256 MB; 1 CPU is its hard ceiling
+                            (single-threaded); 128 MB headroom for buffers
+─────────   ────   ──────
+Total        4.0   1.0 GB
+```
+
+Postgres flags: `random_page_cost=1.1` (SSD), `effective_io_concurrency=200`, `work_mem=4 MB`. Pool size 15 is the inflection point - above 20 connections, connection overhead outpaces throughput gain on a single-CPU instance.
 
 ---
 
@@ -162,101 +214,83 @@ At 21K redirects/sec, `click_events` would accumulate ~54 billion rows/month. Ar
 ### `POST /api/v1/shorten`
 
 ```json
-{
-  "long_url": "https://example.com/very/long/path",
-  "custom_code": "my-link",
-  "ttl_seconds": 86400
-}
+{ "long_url": "https://example.com/path", "custom_code": "my-link", "ttl_seconds": 86400 }
 ```
 
-`custom_code` is optional (3–12 alphanumeric/hyphen/underscore chars). `ttl_seconds` is optional; omit for a permanent link.
+`custom_code` - optional, 3–12 chars `[0-9a-zA-Z_-]`. `ttl_seconds` - optional; omit for permanent.
 
-**Response `201 Created`:**
-
+**`201 Created`:**
 ```json
-{
-  "short_code": "msdbwBi",
-  "short_url":  "http://localhost:8080/msdbwBi",
-  "long_url":   "https://example.com/very/long/path",
-  "expires_at": null
-}
+{ "short_code": "msdbwBi", "short_url": "http://localhost:8080/msdbwBi", "long_url": "...", "expires_at": null }
 ```
 
-Submitting the same URL twice returns the same `short_code` — the service deduplicates by `SHA-256(normalised_url)`.
+Submitting the same URL twice (including normalised equivalents - uppercase host, unsorted query params, fragment) returns the same `short_code`.
 
 ### `GET /{code}`
 
-`301 Moved Permanently` → original URL.
-
-- `404` — code has never existed (Bloom filter confirmed absent)
-- `410 Gone` — code existed but has expired or was deactivated
+`301 Moved Permanently` → original URL · `404` not found · `410 Gone` expired or deactivated
 
 ### `GET /api/v1/stats/{code}`
 
 ```json
-{
-  "ShortCode":   "msdbwBi",
-  "LongURL":     "https://example.com/very/long/path",
-  "TotalClicks": 1423,
-  "CreatedAt":   "2026-05-12T04:10:45Z",
-  "ExpiresAt":   null
-}
+{ "short_code": "msdbwBi", "long_url": "...", "total_clicks": 1423, "created_at": "2026-05-12T04:10:45Z", "expires_at": null }
 ```
 
-### `GET /health`
+### `DELETE /api/v1/urls/{code}`
 
-Deep health check — pings Postgres and Redis, reports `"ok"` or `"degraded"` per dependency.
+`204 No Content` on success · `404` not found. Marks the URL inactive and evicts it from both cache tiers. A subsequent redirect returns `410 Gone`.
 
-### `GET /metrics`
+### `GET /health` · `GET /metrics`
 
-Prometheus text format. Exposes `http_requests_total` and `http_request_duration_seconds` histograms per method/path/status.
+`/health` pings Postgres and Redis; returns `"ok"` or `"degraded"` per dependency with uptime.
+`/metrics` exposes `http_requests_total` and `http_request_duration_seconds` in Prometheus text format.
 
 ---
 
 ## Stack
 
-| Component | Version | Notes |
+| | Version | Notes |
 |---|---|---|
 | Go | 1.26 | |
-| HTTP router | chi v5.2.5 | lightweight, stdlib-compatible |
-| Postgres driver | pgx/v5.9.2 | raw SQL, no ORM, pgxpool for connection pooling |
-| Redis client | go-redis/v9.19.0 | |
-| Migrations | golang-migrate v4.19.1 | SQL files, run at container start |
-| Logging | zap v1.28.0 | structured JSON |
-| Metrics | prometheus/client_golang v1.23.2 | promauto for zero-boilerplate registration |
-| Thundering herd | golang.org/x/sync/singleflight | |
-| Container | golang:1.26-alpine → scratch | image ≈15 MB |
+| chi | v5.2.5 | HTTP router, stdlib-compatible middleware |
+| pgx | v5.9.2 | Postgres driver - raw SQL, pgxpool, no ORM |
+| go-redis | v9.19.0 | |
+| golang-migrate | v4.19.1 | SQL migrations, run at container start |
+| zap | v1.28.0 | structured JSON logging |
+| prometheus/client_golang | v1.23.2 | |
+| golang.org/x/sync | v0.20.0 | `singleflight` |
+| Docker image | golang:1.26-alpine → scratch | ≈15 MB final image |
 
 ---
 
 ## Scaling path
 
-| Constraint hits | Solution |
+| What breaks first | Fix |
 |---|---|
-| Postgres write throughput | Shard `urls` table by `id % N` across N primaries; Snowflake IDs need no coordination across shards |
-| Redis single-instance memory | Redis Cluster — hash slots partition the keyspace automatically |
-| Redis hot keys (viral URL) | Write `url:{code}:{rand(0,N)}` across N shards per key; redirect reads from any shard |
-| `click_events` volume | Route the analytics channel to Kafka; downstream consumers batch-insert into ClickHouse or Redshift |
-| Multi-region latency | Postgres primary + regional read replicas; redirect reads from local replica, writes go to primary |
-| Cold start (new app instance) | `WarmCache` fetches top-1000 URLs by 7-day click volume before the instance joins the load balancer |
+| Postgres write throughput | Shard `urls` on `id % N`; Snowflake IDs need no cross-shard coordination |
+| Redis memory | Redis Cluster - automatic hash slot partitioning |
+| Hot key (viral URL) | `url:{code}:{rand(0,N)}` shards per key; redirect reads any shard |
+| `click_events` volume | Drain analytics channel into Kafka; consumers write to ClickHouse/Redshift |
+| Multi-region reads | Postgres primary + regional read replicas; redirects read local replica |
+| Cold instance startup | `WarmCache` pre-fetches top-1000 URLs by 7-day click count before joining LB |
 
 ---
 
-## Running the test suite
+## Running locally
 
 ```bash
-# API tests (requires Bruno desktop or bruno CLI)
+# Full stack
+docker compose up
+
+# API test suite (Bruno)
 npm install -g @usebruno/cli
 cd bruno && bru run --env local
 
-# Load test (requires hey — brew install hey)
+# Saturation stress test
+node scripts/stress.mjs http://localhost:8080
+
+# Phased load test with resource reporting
 DURATION=60s CONCURRENCY=100 ./scripts/loadtest.sh
 ```
 
----
-
-## Environment variables
-
-Full reference in `.env.example`. Required at runtime: `BASE_URL`, `POSTGRES_HOST`, `POSTGRES_DB`, `POSTGRES_USER`, `POSTGRES_PASSWORD`, `REDIS_ADDR`, `IP_HASH_SECRET`.
-
-`IP_HASH_SECRET` is used to HMAC-hash client IPs before storing them in `click_events` — raw IPs are never persisted.
+Environment reference: `.env.example`. `IP_HASH_SECRET` is required - it's the HMAC key for anonymising client IPs before storing them in `click_events`.

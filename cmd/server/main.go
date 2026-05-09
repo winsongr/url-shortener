@@ -100,6 +100,7 @@ func main() {
 		r.Use(rl.Limit)
 		r.Post("/api/v1/shorten", handler.NewShortenHandler(svc, log).ServeHTTP)
 		r.Get("/{code}", handler.NewRedirectHandler(svc, log).ServeHTTP)
+		r.Delete("/api/v1/urls/{code}", handler.NewDeleteHandler(svc, log).ServeHTTP)
 		r.Get("/api/v1/stats/{code}", handler.NewStatsHandler(svc, log).ServeHTTP)
 	})
 

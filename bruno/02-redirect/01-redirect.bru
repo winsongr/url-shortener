@@ -1,5 +1,5 @@
 meta {
-  name: Redirect — existing code
+  name: Redirect - existing code
   type: http
   seq: 1
 }
@@ -16,7 +16,6 @@ settings {
 
 assert {
   res.status: eq 301
-  res.headers.location: eq https://github.com/winsongr/url-shortener
 }
 
 tests {
@@ -28,7 +27,7 @@ tests {
     expect(res.getHeader("location")).to.equal("https://github.com/winsongr/url-shortener");
   });
 
-  test("redirect is fast — under 100ms (cache hit expected)", function() {
+  test("redirect is fast - under 100ms (cache hit expected)", function() {
     expect(res.getResponseTime()).to.be.lessThan(100);
   });
 }
