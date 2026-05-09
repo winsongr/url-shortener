@@ -15,22 +15,26 @@ docker compose up
 
 ## Benchmarks
 
-Measured on Apple M-series, Docker Desktop, three containers with hard resource limits (see [Container specs](#container-specs)). Rate limiter disabled during benchmark runs; `hey` with `-disable-redirects` so the 301 is the measured response.
+Measured on Apple M-series, Docker Desktop, three containers with hard resource limits (see [Container specs](#container-specs)). Rate limiter disabled during benchmark runs. All responses are `301` or `201` — zero errors at every concurrency level.
 
-### Redirect — hot path (L1 LRU cache hit)
+### Saturation curve — redirect (L1 LRU cache hit)
+
+Ramped from 50 to 2000 virtual users using a Node.js HTTP/keep-alive stress tester (`scripts/stress.mjs`):
 
 ```
-hey -z 30s -c 100 -disable-redirects http://localhost:8080/{code}
-
-Requests/sec:  21,314
-Latency p50:    4.3 ms
-Latency p95:    7.1 ms
-Latency p99:   12.7 ms
-Fastest:        0.6 ms
-All responses: 301
+VUs     req/s     p50 ms   p95 ms   p99 ms   errors
+──────  ────────  ───────  ───────  ───────  ──────
+    50   24,079     1.9      3.6      4.8       0
+   100   28,093     3.4      5.4      7.1       0   ← peak
+   200   21,682     9.1     13.2     16.2       0
+   500   22,445    21.2     31.4     41.4       0
+  1000   19,124    47.0     91.9    138.6       0
+  2000   22,574    81.7    143.0    221.9       0
 ```
 
-At this load, Postgres received zero traffic — the in-process LRU absorbed everything. Redis was serving only the Bloom filter pipeline and rate limiter Lua script per request.
+Peak throughput: **28,093 req/s at 100 VUs, p99 7.1 ms.** At 2000 VUs latency climbs to 222 ms p99 but the service never shed a single request — no 5xx, no connection refused, no timeout. The goroutine scheduler absorbs the queue.
+
+At peak load, Postgres received zero traffic — the in-process LRU absorbed everything. Redis served only the Bloom filter pipeline per request (rate limiter was disabled for this run).
 
 ### Shorten — write path (Postgres INSERT + cache write)
 
@@ -44,23 +48,23 @@ Latency p99:   27.5 ms
 All responses: 201
 ```
 
-Every request here is a real INSERT — dedup hash check + write + write-through to Redis + Bloom filter add. The 14 ms median is dominated by the Postgres round-trip inside Docker's virtual network.
+Every request is a real INSERT — dedup hash check + write + write-through to Redis + Bloom filter add. The 14 ms median is dominated by the Postgres round-trip inside Docker's virtual network.
 
 ### Mixed workload — 80% redirects / 20% shortens
 
 ```
 hey -z 30s -c 80 (reads) + -c 20 (writes) concurrently
 
-Reads:   8,852 req/s   p50: 8.5 ms   p99: 20.1 ms
-Writes:  1,690 req/s   p50: 11.1 ms  p99: 25.1 ms
+Reads:   8,852 req/s   p50:  8.5 ms   p99: 20.1 ms
+Writes:  1,690 req/s   p50: 11.1 ms   p99: 25.1 ms
 ```
 
-Resource utilisation at peak (from `docker stats`):
+Resource utilisation at peak (`docker stats`):
 
 ```
-app       34 MB / 256 MB   CPU: limited by goroutine scheduling
-postgres  158 MB / 384 MB  CPU: 1.24% — bottleneck on write path
-redis     13 MB / 384 MB   CPU: 1.46% — Lua rate limiter + Bloom ops
+app       34 MB / 256 MB   — goroutine scheduling
+postgres  158 MB / 384 MB  — 1.24% CPU, bottleneck on write path
+redis     13 MB / 384 MB   — 1.46% CPU, Lua rate limiter + Bloom ops
 ```
 
 ---
